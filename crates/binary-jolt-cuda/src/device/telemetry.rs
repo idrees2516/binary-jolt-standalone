@@ -54,13 +54,11 @@ macro_rules! whir_counter {
 }
 
 whir_counter!(static_rows_h2d, STATIC_ROWS_H2D);
-whir_counter!(auxiliary_rows_h2d, AUXILIARY_ROWS_H2D);
 whir_counter!(whir_level_zero_rounds, WHIR_LEVEL_ZERO_ROUNDS);
 whir_counter!(whir_query_waits, WHIR_QUERY_WAITS);
 whir_counter!(whir_scalar_windows, WHIR_SCALAR_WINDOWS);
 whir_counter!(whir_query_d2h, WHIR_QUERY_D2H);
 whir_counter!(whir_terminal_d2h, WHIR_TERMINAL_D2H);
-whir_counter!(whir_fold_export_d2h, WHIR_FOLD_EXPORT_D2H);
 whir_counter!(whir_interleaves, WHIR_INTERLEAVES);
 
 thread_local! {
@@ -134,13 +132,11 @@ pub struct DeviceTelemetry {
     /// Bytes copied from device to host.
     pub d2h_bytes: u64,
     pub whir_interleaves: u64,
-    pub whir_fold_export_d2h: u64,
     pub whir_terminal_d2h: u64,
     pub whir_level_zero_rounds: u64,
     pub whir_query_waits: u64,
     pub whir_scalar_windows: u64,
     pub whir_query_d2h: u64,
-    pub auxiliary_rows_h2d: u64,
     pub static_rows_h2d: u64,
 }
 
@@ -165,13 +161,11 @@ impl DeviceTelemetry {
             graph_nodes: GRAPH_NODES.load(Ordering::Relaxed),
             h2d_bytes: H2D_BYTES.load(Ordering::Relaxed),
             static_rows_h2d: STATIC_ROWS_H2D.load(Ordering::Relaxed),
-            auxiliary_rows_h2d: AUXILIARY_ROWS_H2D.load(Ordering::Relaxed),
             whir_level_zero_rounds: WHIR_LEVEL_ZERO_ROUNDS.load(Ordering::Relaxed),
             whir_query_waits: WHIR_QUERY_WAITS.load(Ordering::Relaxed),
             whir_scalar_windows: WHIR_SCALAR_WINDOWS.load(Ordering::Relaxed),
             whir_query_d2h: WHIR_QUERY_D2H.load(Ordering::Relaxed),
             whir_terminal_d2h: WHIR_TERMINAL_D2H.load(Ordering::Relaxed),
-            whir_fold_export_d2h: WHIR_FOLD_EXPORT_D2H.load(Ordering::Relaxed),
             whir_interleaves: WHIR_INTERLEAVES.load(Ordering::Relaxed),
             d2h_bytes: D2H_BYTES.load(Ordering::Relaxed),
         }
@@ -184,9 +178,6 @@ impl DeviceTelemetry {
             graph_nodes: self.graph_nodes.saturating_add(other.graph_nodes),
             h2d_bytes: self.h2d_bytes.saturating_add(other.h2d_bytes),
             static_rows_h2d: self.static_rows_h2d.saturating_add(other.static_rows_h2d),
-            auxiliary_rows_h2d: self
-                .auxiliary_rows_h2d
-                .saturating_add(other.auxiliary_rows_h2d),
             whir_level_zero_rounds: self
                 .whir_level_zero_rounds
                 .saturating_add(other.whir_level_zero_rounds),
@@ -198,9 +189,6 @@ impl DeviceTelemetry {
             whir_terminal_d2h: self
                 .whir_terminal_d2h
                 .saturating_add(other.whir_terminal_d2h),
-            whir_fold_export_d2h: self
-                .whir_fold_export_d2h
-                .saturating_add(other.whir_fold_export_d2h),
             whir_interleaves: self.whir_interleaves.saturating_add(other.whir_interleaves),
             d2h_bytes: self.d2h_bytes.saturating_add(other.d2h_bytes),
         }
@@ -213,9 +201,6 @@ impl DeviceTelemetry {
             graph_nodes: self.graph_nodes.saturating_sub(earlier.graph_nodes),
             h2d_bytes: self.h2d_bytes.saturating_sub(earlier.h2d_bytes),
             static_rows_h2d: self.static_rows_h2d.saturating_sub(earlier.static_rows_h2d),
-            auxiliary_rows_h2d: self
-                .auxiliary_rows_h2d
-                .saturating_sub(earlier.auxiliary_rows_h2d),
             whir_level_zero_rounds: self
                 .whir_level_zero_rounds
                 .saturating_sub(earlier.whir_level_zero_rounds),
@@ -229,9 +214,6 @@ impl DeviceTelemetry {
             whir_terminal_d2h: self
                 .whir_terminal_d2h
                 .saturating_sub(earlier.whir_terminal_d2h),
-            whir_fold_export_d2h: self
-                .whir_fold_export_d2h
-                .saturating_sub(earlier.whir_fold_export_d2h),
             whir_interleaves: self
                 .whir_interleaves
                 .saturating_sub(earlier.whir_interleaves),
@@ -241,7 +223,7 @@ impl DeviceTelemetry {
 }
 
 /// Counts one call of the runtime or launcher `symbol`: `cudaGraphLaunch` is a
-/// launch, and every `bjg_*` and `binary_jolt_launch_*` launcher is a launch,
+/// launch, and every `bjg_*`, `bje_*`, and `binary_jolt_launch_*` launcher is a launch,
 /// or a captured launcher call when this thread is [`capturing`].
 #[cfg_attr(
     not(any(feature = "cuda", test)),
@@ -259,7 +241,10 @@ pub(crate) fn called(symbol: &str) {
     }
     let graph = if symbol == "cudaGraphLaunch" {
         false
-    } else if symbol.starts_with("bjg_") || symbol.starts_with("binary_jolt_launch_") {
+    } else if symbol.starts_with("bjg_")
+        || symbol.starts_with("bje_")
+        || symbol.starts_with("binary_jolt_launch_")
+    {
         CAPTURING.get()
     } else {
         return;
@@ -654,25 +639,21 @@ mod tests {
     fn resident_whir_counts_reach_the_audit_thread() {
         let before = DeviceTelemetry::local();
         super::static_rows_h2d(1);
-        super::auxiliary_rows_h2d(2);
         super::whir_level_zero_rounds(3);
         super::whir_query_waits(4);
         super::whir_scalar_windows(5);
         super::whir_query_d2h(6);
         super::whir_terminal_d2h(7);
-        super::whir_fold_export_d2h(8);
         super::whir_interleaves(9);
         assert_eq!(
             DeviceTelemetry::local().since(before),
             DeviceTelemetry {
                 static_rows_h2d: 1,
-                auxiliary_rows_h2d: 2,
                 whir_level_zero_rounds: 3,
                 whir_query_waits: 4,
                 whir_scalar_windows: 5,
                 whir_query_d2h: 6,
                 whir_terminal_d2h: 7,
-                whir_fold_export_d2h: 8,
                 whir_interleaves: 9,
                 ..DeviceTelemetry::default()
             }

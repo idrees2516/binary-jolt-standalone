@@ -27,10 +27,12 @@ use binary_jolt_verifier::stages::reduce::cycles::family::FamilyClaims;
 use binary_jolt_verifier::stages::reduce::ports::LateInputs;
 use jolt_prover::ProverError;
 use jolt_transcript::ClearDomain;
+mod cut;
 pub(crate) mod gf;
 mod lookup;
 pub(super) mod openings;
 mod prefix;
+pub(super) mod records;
 pub(super) mod stall;
 
 pub(crate) mod family_inputs;
@@ -86,6 +88,7 @@ fn prove_from_outer<
         execution,
         mut integer_run,
         mut bigint,
+        classes,
     }: OuterSetup<'_>,
     witness: BinaryWitnessView<'_>,
     advice: impl ProverAdvice,
@@ -969,6 +972,16 @@ fn prove_from_outer<
         let trace = (witness.layout(), witness.host_bits()?);
         stall::prove(checked, column, trace, (&mut transcript, &mut wire), sends)?;
     }
+    if let Some(log_T) = cut::host(checked) {
+        let columns = cut::columns(checked, log_T, witness.layout(), witness.host_bits()?)?;
+        cut::prove(log_T, columns, (&mut transcript, &mut wire), sends)?;
+    }
+    records::prove(
+        &classes,
+        checked.log_T(),
+        (&mut transcript, &mut wire),
+        sends,
+    )?;
     prefix::prove(prefix, (&mut transcript, &mut wire), sends)?;
     sends.conclude(&mut transcript, &mut wire)?;
     step!("request");

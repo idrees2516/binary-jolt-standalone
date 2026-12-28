@@ -11,7 +11,6 @@ use super::{BitzVersion, PlanError};
 use crate::bitz::exponent::batch::Batch;
 #[cfg(test)]
 use crate::bitz::exponent::batch::BatchGeometry;
-#[cfg(any(test, feature = "test-utils"))]
 use crate::bitz::piop::IntegerPads;
 
 /// Row exponent of a nonterminal level's partial table: a partial is a 128-bit integer, so its
@@ -335,12 +334,13 @@ pub struct Levels {
     pad: Option<PadSplit>,
 }
 
-/// The pad block of a zero-knowledge chain: its first level's index, and the
-/// logs of the terms that each block leaves to the merged terminal.
+/// The pad block of a zero-knowledge chain: its first level's index, the
+/// logs of the terms that each block leaves to the merged terminal, and its pads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PadSplit {
     first: usize,
     stops: [u8; 2],
+    shape: IntegerPads,
 }
 
 impl From<Levels> for (u8, Vec<u8>) {
@@ -410,7 +410,7 @@ impl Levels {
     /// first with at least `ceil(log2 L)` rows, and every row exponent, the terminal's
     /// included, is at most `r_log_cap_for(n)`.
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn blocks(
+    pub(crate) fn blocks(
         n: u8,
         (witness, pads): (&[u8], &[u8]),
         shape: &IntegerPads,
@@ -441,7 +441,12 @@ impl Levels {
         }
         levels.push(Level::with_quotient(r));
         let first = witness.len();
-        let pad = Some(PadSplit { first, stops });
+        let shape = *shape;
+        let pad = Some(PadSplit {
+            first,
+            stops,
+            shape,
+        });
         Ok(Self { levels, pad })
     }
 
@@ -487,6 +492,11 @@ impl Levels {
     /// The index of the pad block's first level; none for a chain without a pad block.
     pub fn pad_first(&self) -> Option<usize> {
         self.pad.map(|pad| pad.first)
+    }
+
+    /// The pads whose bits the pad block reads, with their table [`Self::len`].
+    pub fn pads(&self) -> Option<(usize, &IntegerPads)> {
+        Some((self.levels.len(), &self.pad.as_ref()?.shape))
     }
 
     /// Whether level `index` starts a block or is the merged terminal, so its row

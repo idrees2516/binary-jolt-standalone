@@ -9,14 +9,20 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Mutex;
 
+use binary_jolt_arith::Configuration;
 use binary_jolt_prover::backend::BinaryJoltBackend;
 use binary_jolt_prover::commitment::transparent::TransparentBits;
 use binary_jolt_prover::prover::{self, wire_log::capture};
-use binary_jolt_prover::test_programs::{asm, program_words_fixture_with_facts, Program};
+use binary_jolt_prover::test_programs::{
+    asm, program_words_fixture_advised, program_words_fixture_with_facts, Program,
+};
+use binary_jolt_verifier::admission::descriptor::{ContinuationScope, RegistrationDescriptor};
+use binary_jolt_verifier::admission::{Admission, DescriptorPolicy};
 use binary_jolt_verifier::advice::AdvicePolicy;
 use binary_jolt_verifier::error::{BinaryJoltVerifierError as Error, ProofDecodeError};
 use binary_jolt_verifier::format::FormatError;
 use binary_jolt_verifier::grinding::GrindingError;
+use binary_jolt_verifier::key::ProgramKey;
 use binary_jolt_verifier::program::ProgramMode;
 use binary_jolt_verifier::verifier::{self as clear, ByteAdmission, Single, VerifyRequest};
 use binary_jolt_verifier::whir::error::WhirError;
@@ -24,7 +30,10 @@ use binary_jolt_zk_common::{EventId, Message, Sends, F128};
 use binary_jolt_zk_prover::{prove_changed, Seed, ZkDriver};
 use binary_jolt_zk_verifier::opening::OpeningError;
 use binary_jolt_zk_verifier::residual::{Grinds, Site};
-use binary_jolt_zk_verifier::{verify, Context, EntryError, Front, ResidualError, ResidualProof};
+use binary_jolt_zk_verifier::{
+    verify, Context, EntryError, Front, ResidualError, StaticSlot, ZkBits,
+};
+use jolt_verifier::error::VerifierError;
 
 const ONE: F128 = F128::from_raw(1);
 
@@ -101,9 +110,20 @@ fn whir(error: &EntryError) -> Option<&WhirError> {
 // keep: (e) each wire class of a kind-8 Single fails at its first check:
 // decoding, a grind and dispatch on changed bytes, and for each class of send
 // that a prover changes and then finishes honestly, the packing relation, or
-// the joint opening once the prover hides the relation's failure
+// the joint opening once the prover hides the relation's failure. It takes the
+// first seed byte whose proof has positive nonces at the sites it lowers.
 #[test]
 fn kind_8_wire_classes_fail_at_their_first_check() {
+    assert!(
+        (0..16).any(wire_classes),
+        "no seed byte below 16 has positive nonces"
+    );
+}
+
+/// Whether the proof under seed `[byte; 32]` has positive nonces at the sites
+/// that [`kind_8_wire_classes_fail_at_their_first_check`] lowers; if so, each
+/// wire class fails at its first check.
+fn wire_classes(byte: u8) -> bool {
     let backend = BinaryJoltBackend::optimized();
     let words = vec![asm::addi(5, 0, 1), asm::jolt_success()];
     let mode = ProgramMode::Public;
@@ -114,7 +134,7 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
     let cleartext = prover::prove(&plain, &statement, &witness, &backend).unwrap();
     let fixture = program_words_fixture_with_facts::<ZkDriver>;
     let (_, zk, witness, _) = fixture(Program::ShiftXor, 1, words, 0, mode, config);
-    let seed = || Seed::new([7; 32]);
+    let seed = || Seed::new([byte; 32]);
     let prove = || binary_jolt_zk_prover::prove(&zk, &statement, &witness, &backend, seed());
     let (hidden, mut items) = capture(prove);
     let (hidden, items) = (hidden.unwrap(), items.pop().unwrap());
@@ -131,26 +151,25 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
     let header = binary_jolt_zk_verifier::inspect(&hidden, &context).unwrap();
     let shape = (header.log_T, header.log_K_ram);
     let front = Front::new(verifier, &statement, shape, header.reservations.clone()).unwrap();
-    let recorded = front
-        .rows(&front.plan().unwrap(), &hidden, &context)
-        .unwrap();
-    let grinds = Grinds::of(recorded.shape()).unwrap();
-    let sent = ResidualProof::read(
-        &hidden[residual.clone()],
-        residual.start,
-        &recorded,
-        &grinds,
-    );
-    let sent = sent.unwrap();
+    let plan = front.plan().unwrap();
+    assert!(Grinds::of(plan.shape()).unwrap().rho.is_some());
+    let rho = residual.start + 16 * plan.layout().unwrap().auxiliary.len();
+    let nonce = |at: Range<usize>| u64::from_le_bytes(hidden[at].try_into().unwrap());
+    let cells = opening.start..opening.start + 8;
+    let sites = [
+        item("spartan.f2", "nonce"),
+        item("memory.value", "nonce"),
+        rho..rho + 8,
+        cells.clone(),
+    ];
+    if sites.into_iter().any(|at| nonce(at) == 0) {
+        return false;
+    }
+    // The four nonce cases below clear a set bit of the winning nonce. The
+    // prover took the least passing nonce, so the smaller candidate fails.
     let lower = |nonce: u64| {
         assert_ne!(nonce, 0, "a zero winning nonce has no smaller candidate");
         nonce & (nonce - 1)
-    };
-    let residual_nonce = |nonce: usize| {
-        let mut changed = sent.clone();
-        changed.nonces[nonce] = lower(changed.nonces[nonce]);
-        let bytes = changed.to_bytes(&recorded, &grinds).unwrap();
-        [&hidden[..residual.start], &bytes, &hidden[residual.end..]].concat()
     };
     let flip = |at: usize| {
         let mut bytes = hidden.clone();
@@ -181,8 +200,6 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
             [&hidden[..], &[0]].concat(),
             wire(end, ProofDecodeError::TrailingBytes),
         ),
-        // Each nonce case clears a set bit of the winning nonce. The prover
-        // took the least passing nonce, so the smaller candidate fails.
         (
             "the batch nonce of spartan.outer",
             clear(item("spartan.f2", "nonce")),
@@ -191,27 +208,25 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
                     if matches!(**source, Error::Grinding(GrindingError::PredicateFailed { site: 0 })))
             })),
         ),
-        // The upstream sum-check error has no type in this crate's
-        // dependencies, so its Debug form stands in.
         (
             "a stage round nonce",
             clear(item("memory.value", "nonce")),
             Expect::Zk(Box::new(|e| {
-                let pow = r#"StageClaimSumcheckFailed { stage: "memory.value", reason: "round 0: proof of work rejected" }"#;
                 matches!(e, EntryError::Verifier(Error::Batch { batch: "memory.value", source })
-                    if matches!(&**source, Error::Verifier(error) if format!("{error:?}") == pow))
+                    if matches!(&**source, Error::Verifier(VerifierError::StageClaimSumcheckFailed { stage, reason })
+                        if stage == "memory.value" && reason == "round 0: proof of work rejected"))
             })),
         ),
         (
             "the residual nonce at rho",
-            residual_nonce(0),
+            clear(rho..rho + 8),
             Expect::Zk(Box::new(|e| {
                 matches!(e, EntryError::Residual(ResidualError::Grind(Site::Rho)))
             })),
         ),
         (
             "the finalizer nonce of the cells",
-            flip(opening.start),
+            clear(cells),
             Expect::Zk(Box::new(|e| {
                 matches!(e, EntryError::Opening(OpeningError::Grind))
             })),
@@ -302,7 +317,8 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
             hit: false,
         };
         let changes = (&mut change, zero_traces as fn(&mut [F128]));
-        let joint = prove_changed(&zk, &statement, &witness, &backend, seed(), changes);
+        let secret = (seed(), None);
+        let joint = prove_changed(&zk, &statement, &witness, &backend, secret, changes);
         let joint = joint.unwrap();
         assert!(change.hit, "{class}");
         let error = verify(&joint, &context, verifier).unwrap_err();
@@ -320,4 +336,82 @@ fn kind_8_wire_classes_fail_at_their_first_check() {
             matches!(error, EntryError::Opening(OpeningError::Trace(k)) if k == corrected[0]);
         assert!(first, "{class}: {error:?}");
     }
+    true
+}
+
+// keep: (e) an advised kind-8 Single verifies at each aligned advice capacity, its
+// key round-trips under convention 1 and is refused under 0, where each message
+// starts does not depend on the advice length below the cap, and a changed advice
+// claim, which only the advice source of the joint opening binds, fails there.
+#[test]
+fn advised_kind_8_hides_the_advice_length_and_opens_the_advice() {
+    let backend = BinaryJoltBackend::optimized();
+    let (mode, configuration) = (ProgramMode::Committed, Configuration::RV64I);
+    let fixture = Admission::fixture::<ZkBits>(configuration, mode);
+    let admit = |capacity| {
+        let mut fields = fixture.selected_row().fields().clone();
+        fields.continuation_scope = ContinuationScope::SingleAdvised;
+        fields.statement_caps.advice_bytes_max = capacity;
+        let row = RegistrationDescriptor::from_fields_unchecked(fields).encode();
+        Admission::admit(DescriptorPolicy::experimental(), &row).unwrap()
+    };
+    let words = [vec![asm::addi(5, 0, 1); 15], vec![asm::jolt_success()]].concat();
+    let prove = |admission: &Admission, advice: &[u8], change: &mut Change| {
+        let program = (Program::ShiftXor, 4);
+        let (statement, zk, witness, _) = program_words_fixture_advised::<ZkDriver>(
+            program,
+            words.clone(),
+            (mode, configuration),
+            (admission, advice),
+        );
+        let secret = (Seed::new([7; 32]), Some(advice));
+        let changes = (change, zero_traces as fn(&mut [F128]));
+        let run = || prove_changed(&zk, &statement, &witness, &backend, secret, changes);
+        let (proof, mut items) = capture(run);
+        let verifier = zk.verifier();
+        let digest = verifier.admission().selected_row().digest();
+        let context = Context::new(verifier, &digest, &statement, AdvicePolicy::Require, 1);
+        let verified = verify(&proof.unwrap(), &context.unwrap(), verifier);
+        let items = items.pop().unwrap().into_iter();
+        let starts = items.map(|item| (item.label, item.range.start));
+        (verified, starts.collect::<Vec<_>>(), zk)
+    };
+    // The advice reduction sends its columns once, so this change never hits.
+    let honest = || Change {
+        at: ("advice.reduction", Message::Output, 1),
+        field: 0,
+        hit: false,
+    };
+    for capacity in [8, 16, 32, 64, 128, 256] {
+        let advice = vec![3; capacity.min(5)];
+        let (verified, ..) = prove(&admit(capacity as u64), &advice, &mut honest());
+        assert!(verified.is_ok(), "{capacity}: {verified:?}");
+    }
+    let admission = admit(1 << 12);
+    let (short, long) = (
+        prove(&admission, &[3; 5], &mut honest()),
+        prove(&admission, &[9; 3000], &mut honest()),
+    );
+    short.0.unwrap();
+    long.0.unwrap();
+    assert_eq!(short.1, long.1);
+    let key = short.2.verifier().key().unwrap();
+    let (digest, bytes) = (admission.selected_row().digest(), key.to_bytes());
+    let read =
+        |bytes: &[u8]| ProgramKey::<ZkBits>::from_bytes_descriptor(&(), digest, bytes, &admission);
+    assert_eq!(read(&bytes).unwrap().to_bytes(), bytes);
+    let slot = [&[1, 0xff, StaticSlot::SET][..], &key.static_key().root].concat();
+    let at = bytes.windows(35).position(|w| w == slot).unwrap();
+    let mut bare = bytes.clone();
+    bare[at] = 0;
+    assert!(read(&bare).is_err());
+    let mut change = Change {
+        at: ("advice.reduction", Message::Output, 0),
+        ..honest()
+    };
+    let (error, ..) = prove(&admission, &[3; 5], &mut change);
+    assert!(change.hit);
+    let error = error.unwrap_err();
+    let joint_opening = matches!(whir(&error), Some(WhirError::ClosingIdentityMismatch));
+    assert!(joint_opening, "{error:?}");
 }

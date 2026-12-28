@@ -230,6 +230,8 @@ impl<'q> PublicInput<'_, 'q> {
                         rows.bases.push(base);
                         rows.parities.push(parity);
                     }
+                    rows.bases.resize(2 << level.r(), F128::from_raw(1));
+                    rows.parities.resize(2 << level.r(), false);
                 }
                 rows
             })
@@ -278,7 +280,6 @@ impl Terminal<'_> {
         }
     }
 
-    /// The terminal parity claim's value at the column weights.
     pub(super) fn parity(self, column_weights: &[F128]) -> F128 {
         match self {
             Self::Disclosed(partials) => claims::disclosed_parity(partials, column_weights),
@@ -336,22 +337,22 @@ pub fn verify<T: FieldTranscript<F128>>(
     proof: &[u8],
     transcript: &mut T,
 ) -> Result<Vec<BitClaim>, BitzError> {
-    let Some(opened) = open_leaves(input, partials, proof, transcript)? else {
+    let Some((opened, terminal)) = open_leaves(input, partials, proof, transcript)? else {
         return Ok(Vec::new());
     };
     let rows = input.row_bases(&opened.tensors);
-    let terminal = input.terminal(partials)?;
     Batch::new(input.levels).bit_claims(&opened.point, &opened.values, terminal, &rows)
 }
 
-pub(super) fn open_leaves<'q, T: FieldTranscript<F128>>(
+/// The opened leaves with the checked terminal.
+pub(super) fn open_leaves<'q, 'p, T: FieldTranscript<F128>>(
     input: &PublicInput<'_, 'q>,
-    partials: &[u128],
+    partials: &'p [u128],
     proof: &[u8],
     transcript: &mut T,
-) -> Result<Option<OpenedLeaves<'q>>, BitzError> {
+) -> Result<Option<(OpenedLeaves<'q>, Terminal<'p>)>, BitzError> {
     let mut reader = Stream::new(proof, 0);
-    let Some(tensors) = check_instance(input, partials)? else {
+    let Some((tensors, terminal)) = check_instance(input, partials)? else {
         return if proof.is_empty() {
             Ok(None)
         } else {
@@ -359,7 +360,7 @@ pub(super) fn open_leaves<'q, T: FieldTranscript<F128>>(
         };
     };
     let reads = (&mut reader, &mut ClearDomain);
-    let root = open_root(input.levels, input.terminal(partials)?, reads, transcript)?;
+    let root = open_root(input.levels, terminal, reads, transcript)?;
     let batch = Batch::new(input.levels);
     let leaf = verify_forest(batch, root, (&mut reader, &mut ClearDomain), transcript)?;
     let opened = bind_leaves(
@@ -372,15 +373,15 @@ pub(super) fn open_leaves<'q, T: FieldTranscript<F128>>(
     reader
         .finish()
         .map_err(|_| BitzError::Decode(ProofDecodeError::TrailingBytes))?;
-    Ok(Some(opened))
+    Ok(Some((opened, terminal)))
 }
 
 /// Every level's tensor after the instance and target checks; none for an
 /// absent family, which must come with no partials.
-pub(super) fn check_instance<'q>(
+pub(super) fn check_instance<'q, 'p>(
     input: &PublicInput<'_, 'q>,
-    partials: &[u128],
-) -> Result<Option<Vec<CoefficientTensor<'q>>>, BitzError> {
+    partials: &'p [u128],
+) -> Result<Option<(Vec<CoefficientTensor<'q>>, Terminal<'p>)>, BitzError> {
     let Some(terminal) = input.levels.terminal() else {
         return if partials.is_empty() {
             Ok(None)
@@ -390,10 +391,11 @@ pub(super) fn check_instance<'q>(
     };
     let tensors = input.level_tensors()?;
     let terminal_tensor = tensors.last().ok_or(BitzError::PointShape)?;
-    if let Terminal::Disclosed(partials) = input.terminal(partials)? {
+    let checked = input.terminal(partials)?;
+    if let Terminal::Disclosed(partials) = checked {
         input.check_target(terminal, terminal_tensor, partials)?;
     }
-    Ok(Some(tensors))
+    Ok(Some((tensors, checked)))
 }
 
 pub(super) fn open_root<T: FieldTranscript<F128>, D: StageDomain>(
