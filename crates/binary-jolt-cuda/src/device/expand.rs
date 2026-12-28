@@ -745,7 +745,7 @@ impl ExpandedTrace {
     }
 }
 
-#[cfg(all(test, any(feature = "cuda", feature = "test-utils")))]
+#[cfg(all(test, feature = "cuda"))]
 impl ExpandedTrace {
     #[cfg(feature = "test-utils")]
     pub(crate) fn with_fixture_rows(
@@ -774,41 +774,6 @@ impl ExpandedTrace {
             crossing_input: Mutex::default(),
             constant_suffix: None,
         }
-    }
-}
-
-#[cfg(all(test, not(feature = "cuda")))]
-impl ExpandLayout {
-    /// Leases the resident tables without expanding into them, for tests of the
-    /// trace's lifetime.
-    pub(crate) fn lease(&self, ctx: &ProofContext) -> Result<ExpandedTrace, GpuError> {
-        let words = self.words.iter().map(|&id| ctx.reserve(id, self.cycles));
-        Ok(ExpandedTrace {
-            words: words.collect::<Result<_, _>>()?,
-            index: ctx.reserve(self.index, self.cycles)?,
-            ram_trace: None,
-            rows: None,
-            proof: None,
-            crossing_input: Mutex::default(),
-            constant_suffix: None,
-        })
-    }
-}
-
-#[cfg(all(test, not(feature = "cuda")))]
-impl ExpandedTrace {
-    /// The first and one-past-last arena bytes of the words and index, on a
-    /// device whose arena starts at address zero.
-    pub(crate) fn span(&self) -> (u64, u64) {
-        let index = self.index.lease.address();
-        let words = self.words.iter().map(|table| {
-            let start = table.lease.address();
-            (start, start + 8 * table.len())
-        });
-        let (start, end) = words.fold((index, index + 4 * self.index.len()), |a, b| {
-            (a.0.min(b.0), a.1.max(b.1))
-        });
-        (start as u64, end as u64)
     }
 }
 

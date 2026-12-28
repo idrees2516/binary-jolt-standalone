@@ -516,18 +516,14 @@ A single draw here does not justify a unit loss. Include the new sites in
 prime selection, the grinding schedule and the transcript certificate.
 
 The bit query carries the batch. Its value is the affine form
-`u_* - sum_i lambda_i P_i` in the pads, so the exponent target check records
-the batched equation as its one row, and no row D1 through D4 is recorded on
-its own. The batch nonce follows the endpoint event in the body, and `theta`
+`u_* - sum_i lambda_i P_i` in the pads. Its constant is the exponent
+circuit's target `u_*`, and minus its pad coefficients are the pad weights
+`lambda_i`, so no row D1 through D4 is recorded on its own. The batch nonce follows the endpoint event in the body, and `theta`
 is the next draw, with no tag between them. Prime selection and the ZK
 planner take the batch loss from the runtime's constant. No ZK transcript
 certificate exists yet, and a clear proof draws no `theta`, so the batch site
 joins that certificate when ZK admission adds it.
 
-Until the reduction to one column lands, the verifier checks the exponent
-target in the prime-field domain after the auxiliary commitment and the
-partial read and before it absorbs the partials, and the binary exponent
-circuit runs in the stage domain from the public coefficient tensors.
 Both halves of a shared tick run in the stage domain: the Keccak product,
 terminals and term are domain values, and the routed Keccak claims stay domain
 values. Hidden BitZ and Keccak claims enter the batched claim linearly because
@@ -570,6 +566,24 @@ No block subtotal goes on the wire.
   fits can contribute its original terms directly. Never append extra pad
   terms to a terminal whose bound was computed for the witness alone.
 
+The chain lists the witness nonterminals, then the pad nonterminals, then
+the merged terminal. Tables keep their numbering, and the pad bits are the
+table after the last partial table. The first level of each block and the
+merged terminal take direct row weights, and every other level takes the
+doubling recurrence. The merged terminal's coefficients are the witness
+remainder's, then the pad remainder's, then zeros. The merged terminal
+discloses nothing: it commits the quotient below. Until the sampled
+zero extension of the auxiliary input lands, a chain with a pad block takes
+the next power of two of its partial bits and quotient digits as its
+auxiliary capacity. The prover's PIOP still discards `theta`, so no
+prover derives `u_*` and the `lambda_i` yet. Only a test derives them as the
+verifier does, by replaying the verifier's prime-field phase on the body of
+the PIOP component alone, since the admitted front rejects a value with pad
+weights. Until
+the pad region of the private trace lands, the claims on the pad bits leave
+the exponent circuit unrouted, and the verifier rejects a bit query value
+with pad weights, since no admitted schedule has a pad block.
+
 #### Committed quotient and binary opening
 
 Write `lift` for the canonical integer representative. For terminal bits
@@ -580,7 +594,8 @@ T = sum_{i<R} lift(a_i) y_i,    0 <= T <= R(q - 1)
 k = (T - lift(u_*)) / q,       0 <= k < R.
 ```
 
-The prover checks exact divisibility and range. In the auxiliary input put
+The prover checks exact divisibility and range, and it refuses
+either failure with its own error before it sends anything. In the auxiliary input put
 witness partials first, then pad partials, each in level then column order,
 least significant bit first. Append exactly `r` Boolean digits `k_j` of
 `k`. Even a quotient-only auxiliary input must have a hiding commitment
@@ -606,7 +621,9 @@ by `K`. Thus `f+h=D`. These are logical source identities. The ordinal of
 a partial table in the auxiliary input follows the witness-then-pad order
 above. If the preceding tables cover `p` columns, bit `j` of local column
 `c` has relative auxiliary offset `128(p+c)+j`. Quotient bit `j` has offset
-`128P+j` for `P` total partial columns. Zero-extend the auxiliary input
+`128P+j` for `P` total partial columns. `K` is the bit table after the pad bits. The claims
+read it as `2^ceil(log2 r)` rows from offset `128P`, and the rows past `r`
+carry zero weight. Zero-extend the auxiliary input
 under [S3, Sizing and schedule selection](zk-whir.md#sizing-and-schedule-selection)
 to the first supported sampled row that fits. The outside hiding-error
 analysis observed that small auxiliary inputs, with a bit capacity exponent of
@@ -626,7 +643,9 @@ outside hiding-error analysis, unverified, P6).
 then increasing level within a block. Each has a left forest for its input
 products and a right forest for its committed partials. The merged terminal
 has one left forest with the `r` quotient leaves after its `R` rows. The
-quotient changes the tree size without changing the bound on `T`.
+quotient changes the tree size without changing the bound on `T`. Its
+tree has `2R` leaves, and the `R - r` after the quotient's are identity
+leaves.
 For `F=2D+1` forests use `v=ceil(log2 F)` slot variables. Use the maximum
 column exponent `c` (zero for the terminal) and the least even row exponent
 `d` covering every forest, including the `R+r` terminal leaves. Repeat
@@ -646,7 +665,9 @@ for each event. Count no binary pad for a draw, public absorb or alias.
    that point, one per nonterminal equality. Reuse each decoded root
    for both slots. Treat the duplicate slot and the terminal root derived
    from `u_*` as skips with no absorption. Draw `v` slot
-   coordinates at loss `v` and interpolate the slots in forest order.
+   coordinates at loss `v` and interpolate the slots in forest order. A
+   chain with a pad block absorbs nothing in place of the clear terminal's
+   disclosed partials.
 2. Run the Goldwasser–Kalai–Rothblum (GKR) reduction top down. At layer
    `j` starting at zero, run `c+v+2j` rounds. Each solo round sends four
    cofactor coefficients and draws one coordinate at loss four. Count

@@ -15,7 +15,7 @@ use super::{
     bridge::weights::{Omega, TableBits},
     exponent::{
         self, batch::Batch, claims::planned_claim_tables, gkr::keccak_values, proof::ExponentSend,
-        BitzError, PublicInput,
+        BitzError, PublicInput, Terminal,
     },
     leaves::{self, AdviceKind, BoundPiece, LeavesError, NormalizedLeaves},
     piop::{LayoutError, PiopError},
@@ -346,8 +346,9 @@ pub(crate) fn verify_arithmetic<B: AsRef<[u8]>, T: SessionTranscript>(
             tensor: &tensor.tensor,
             target: tensor.target,
             levels: &plan.schedule.levels,
+            pads: None,
         };
-        let tensors = exponent::check_instance(&input, &arithmetic.partials, &mut ClearDomain)?;
+        let tensors = exponent::check_instance(&input, &arithmetic.partials)?;
         let mut reader = Stream::new(arithmetic.exponent.as_ref(), 0);
         verify_exponent(
             shape,
@@ -409,7 +410,8 @@ pub fn verify_arithmetic_stream<T: SessionTranscript, D: StageDomain>(
         .map_err(FrontError::from)?
 }
 
-/// The PIOP and the exponent target over the stage domain's prime-field domain.
+/// The PIOP over the stage domain's prime-field domain, and the exponent
+/// instance at its public target.
 struct Query<'a, 'q, 'wire, T> {
     fq: &'a ProofPrime<'q>,
     shape: &'a ArithmeticShape,
@@ -436,15 +438,26 @@ impl<'q, T: SessionTranscript> PrimeWork for Query<'_, 'q, '_, T> {
         } = self;
         let query = transcript.integer_query_stream(fq, &shape.layout, stream, prime)?;
         let tensor = leaves::query_tensor(fq, &shape.layout, &query).map_err(FrontError::from)?;
+        // No admitted schedule has a pad block yet, so a padded value has no exponent circuit.
+        let target = match prime.batched_target(&tensor.target) {
+            Some(target) if target.weights.is_empty() => target.target,
+            Some(_) => return Err(FrontError::Shape.into()),
+            None => {
+                return Err(BinaryJoltVerifierError::HiddenValue {
+                    check: "bitz target",
+                })
+            }
+        };
         let auxiliary = auxiliary::commit_stream(shape.auxiliary.clone(), stream, transcript)?;
         let partials = stream.raw_u128(shape.terminal_columns)?;
         let input = PublicInput {
             prime: *fq,
             tensor: &tensor.tensor,
-            target: tensor.target,
+            target,
             levels: &shape.plan.schedule.levels,
+            pads: None,
         };
-        let tensors = exponent::check_instance(&input, &partials, prime);
+        let tensors = exponent::check_instance(&input, &partials);
         Ok(Instance {
             tensors: tensors.map_err(FrontError::from)?,
             auxiliary,
@@ -469,11 +482,13 @@ fn verify_exponent<'q, T: SessionTranscript, D: StageDomain>(
     let ArithmeticShape { layout, leaves, .. } = shape;
     let levels = &shape.plan.schedule.levels;
     let batch = Batch::new(levels);
+    // `check_instance` refused a chain with a pad block, since the front has no pad weights.
+    let terminal = Terminal::Disclosed(partials);
     let keccak_error = |error| FrontError::Keccak(Box::new(error));
     let finish = |opened, (reader, domain): (&mut Stream<'_>, &mut D), transcript: &mut T| {
         let (terms, value) = if let Some(opened) = opened {
             let coefficients = leaves::draw_combination(&planned_claim_tables(levels), transcript)?;
-            batch.combine_opened(&*domain, &prime, &opened, partials, coefficients)?
+            batch.combine_opened(&*domain, &prime, &opened, terminal, coefficients)?
         } else {
             (Vec::new(), domain.constant(F128::zero()))
         };
@@ -498,7 +513,7 @@ fn verify_exponent<'q, T: SessionTranscript, D: StageDomain>(
     let opened = if let Some((plan, chain, phases)) = chains {
         let tensors = tensors.ok_or(FrontError::Shape)?;
         let reads = (&mut *reader, &mut *domain);
-        let root = exponent::open_root(levels, partials, reads, transcript)?;
+        let root = exponent::open_root(levels, terminal, reads, transcript)?;
         let routing = phases
             .with(reader, transcript, |t, vectors| chain.routing((t, vectors)))
             .map_err(keccak_error)?;
@@ -561,7 +576,7 @@ fn verify_exponent<'q, T: SessionTranscript, D: StageDomain>(
         });
     } else if let Some(tensors) = tensors {
         let reads = (&mut *reader, &mut *domain);
-        let root = exponent::open_root(levels, partials, reads, transcript)?;
+        let root = exponent::open_root(levels, terminal, reads, transcript)?;
         let reads = (&mut *reader, &mut *domain);
         let leaf = exponent::gkr::verify_forest(batch, root, reads, transcript)?;
         let reads = (&mut *reader, &mut *domain);

@@ -8,7 +8,7 @@
     reason = "protocol dimensions retain their mathematical names"
 )]
 
-use crate::opening::{self, Coordinates, OpeningError, TraceRead};
+use crate::opening::{self, Coordinates, OpeningError};
 use crate::residual::{self, Grinds, ResidualError, ResidualProof};
 use crate::rows::{Counting, Plan, Recorded, Recording};
 use crate::scheme::{bind_trace, ZkBits};
@@ -44,14 +44,11 @@ use binary_jolt_verifier::{
     whir::{
         error::WhirError,
         params::Schedule,
-        verify::{PrivateClaim, PrivateTrace},
+        verify::{JointClaim, PrivateTrace},
     },
 };
-use binary_jolt_zk_common::{
-    domain, residual::eq_table, Profile, Role, CATALOGUE, F128, ZK_BACKEND,
-};
+use binary_jolt_zk_common::{domain, Profile, Role, CATALOGUE, F128, ZK_BACKEND};
 use instance::Inputs;
-use std::cell::OnceCell;
 use thiserror::Error;
 
 mod instance;
@@ -431,12 +428,17 @@ pub struct Front<'s> {
 
 impl<'s> Front<'s> {
     /// The front that `preprocessing` admits at `shape` with `reservations`.
+    /// The version-1 trace schedule prices a front without reserved classes,
+    /// so any reservation is refused (`specs/zk-whir.md`, "Ordinary layout").
     pub fn new(
         preprocessing: &'s VerifierPreprocessing<ZkBits>,
         statement: &'s Statement,
         shape: (TraceExponent, u8),
         reservations: Reservations,
     ) -> Result<Self, EntryError> {
+        if reservations.iter().next().is_some() {
+            return Err(DomainError::Context("reserved classes").into());
+        }
         let (header, checked) = shape_header(preprocessing, statement, shape, reservations, None)?;
         let row = checked.families().registration_digest();
         let row = row.ok_or(DomainError::NotAdmitted)?;
@@ -511,7 +513,6 @@ impl<'s> Front<'s> {
         let Read {
             mut transcript,
             trace,
-            points: [row_point, column_point],
             ..
         } = read;
         let grinds = Grinds::of(recorded.shape())?;
@@ -526,18 +527,13 @@ impl<'s> Front<'s> {
             context.metadata.geometry.log_K_bytecode(),
         );
         let coordinates = Coordinates::new(&self.schedule, shape, private)?;
-        let reads = [TraceRead {
-            row_point: &row_point,
-            column_point: &column_point,
-        }];
-        let (start, main) = (at + len, coordinates.main());
+        let start = at + len;
         let opening = rest.get(len..).unwrap_or_default();
         with_stream(opening, start, |mut stream| -> Result<(), EntryError> {
             let obligations = plan.obligations();
             let joint = opening::submit(
                 claims,
                 obligations,
-                &reads,
                 coordinates,
                 &mut transcript,
                 |_: &_, bits| Ok::<_, EntryError>(stream.nonce(Some(bits))?.map(u64::from)),
@@ -548,23 +544,12 @@ impl<'s> Front<'s> {
             })?;
             let [a] = stream.values()?;
             let packed = packing.bind(a, &mut transcript);
-            let weights = OnceCell::new();
             let claim = |eta| {
                 let (sigma, w) = packed.claim(eta);
-                let w = weights.get_or_init(|| w);
-                PrivateClaim {
-                    sigma,
-                    carried: w.get(main..).unwrap_or_default(),
-                    main: move |q: &[F128]| {
-                        let eq = eq_table(q);
-                        if eq.len() != main {
-                            return Err(WhirError::ClosingIdentityMismatch);
-                        }
-                        Ok(eq.iter().zip(w).map(|(e, w)| *e * *w).sum())
-                    },
-                }
+                let weights = vec![w];
+                JointClaim { sigma, weights }
             };
-            let opened = trace.open(&mut stream, claim, &mut transcript);
+            let opened = PrivateTrace::open(vec![trace], None, &mut stream, claim, &mut transcript);
             opened.map_err(WhirError::into_verifier)?;
             Ok(stream.finish()?)
         })
@@ -653,7 +638,6 @@ impl<'s> Front<'s> {
                 end: r.stream.position() - at,
                 transcript: r.transcript,
                 trace: r.trace,
-                points: [r.row_point, r.column_point],
             })
         })?;
         Ok(read)
@@ -661,13 +645,11 @@ impl<'s> Front<'s> {
 }
 
 /// The stages read by [`Front::read`]: the transcript after them, their
-/// bytes, the trace commitment's state and the trace claim's row and column
-/// points.
+/// bytes and the trace commitment's state.
 struct Read<T> {
     transcript: T,
     end: usize,
     trace: PrivateTrace,
-    points: [Vec<F128>; 2],
 }
 
 fn length() -> BinaryJoltVerifierError {

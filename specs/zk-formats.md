@@ -30,8 +30,9 @@ the execution occurs in a run. A **catalogue** lists parameter sets and their us
 selects a complete rule for deriving schedules from public dimensions.
 
 ZK version 1 covers single executions through certification, including committed programs,
-advice and BitZ integer arithmetic. The first implementation covers public RV64I without
-advice on the CPU. Flat private continuations follow certification. Recursion comes later,
+advice and BitZ integer arithmetic. The first implementation covers public programs without
+advice on the CPU in every configuration outside BitZ (no M or Xbigint), for executions that
+reserve no record class. Flat private continuations follow certification. Recursion comes later,
 with ZK only at the root. These are implementation stages within the same format epoch.
 
 ### Invariants
@@ -920,7 +921,7 @@ event ordinal after the stage tape.
 | Binary residual mask sum, each round, endpoint | 1, compressed degree `d`, 3 respectively | [S2, One residual zero-check](zk-pads-and-residual.md#one-residual-zero-check) |
 | Added terminal reads at a separate step | Number of new private reads after alias removal | [S4, Public weights and hidden products](zk-hidden-shape.md#public-weights-and-hidden-products) |
 | Register vector | Number of present sides | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) |
-| Shape endpoint | Incoming PC bit count if present, plus the lengths of `f` and `h`, plus one for an outgoing edge | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) |
+| Shape endpoint | Incoming PC bit count if present, plus the lengths of `f` and `h`, plus one for an outgoing edge or, on Single, one for `p(r_3)` | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) |
 | Each new host round | Host's individual degree | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) |
 | Each nonempty host exit | Number of private terminal lanes after excluding public values and reuses | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) |
 | New Keccak output observation per boundary batch | Number of packed output words sent together | [S4, Shape columns and check order](zk-hidden-shape.md#shape-columns-and-check-order) and [S2, Order of events](zk-pads-and-residual.md#order-of-events) |
